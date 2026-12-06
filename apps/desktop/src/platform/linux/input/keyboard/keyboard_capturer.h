@@ -23,6 +23,11 @@
 struct DBusConnection;
 struct DBusMessageIter;
 struct _XDisplay;
+struct wl_display;
+struct wl_registry;
+struct wl_seat;
+struct zwp_virtual_keyboard_manager_v1;
+struct zwp_virtual_keyboard_v1;
 
 namespace crossdesk {
 
@@ -39,8 +44,13 @@ class PlatformKeyboardCapturer final : public KeyboardCapturer {
   virtual int SendKeyboardCommand(int key_code, bool is_down,
                                   uint32_t scan_code = 0,
                                   bool extended = false);
+  // Committed IME text (Chinese, emoji, ...) is published on the clipboard
+  // and pasted with Ctrl+V; keycode injection cannot express arbitrary UTF-8.
+  bool SupportsTextInput() const override { return true; }
+  int SendTextCommand(const std::string& text) override;
 
  private:
+  int InjectControlV();
   struct RawKeyPress {
     unsigned long time = 0;
     int source_id = 0;
@@ -54,6 +64,14 @@ class PlatformKeyboardCapturer final : public KeyboardCapturer {
 
   bool InitWaylandPortal();
   void CleanupWaylandPortal();
+  // Compositors without a RemoteDesktop portal implementation (Hyprland)
+  // still advertise the virtual keyboard protocol.
+  bool InitWaylandVirtualKeyboard();
+  void CleanupWaylandVirtualKeyboard();
+  bool SendVirtualKeyboardKey(int evdev_keycode, uint32_t state);
+  bool UseWaylandBackend() const {
+    return use_wayland_portal_ || use_wayland_virtual_;
+  }
   int SendWaylandKeyboardCommand(int key_code, bool is_down, uint32_t scan_code,
                                  bool extended);
   bool NotifyWaylandKeyboardKeysym(int keysym, uint32_t state);
@@ -81,7 +99,22 @@ class PlatformKeyboardCapturer final : public KeyboardCapturer {
   std::mutex x11_injection_mutex_;
   bool x11_xtest_available_ = false;
   bool use_wayland_portal_ = false;
+  bool use_wayland_virtual_ = false;
   bool wayland_init_attempted_ = false;
+  std::mutex virtual_keyboard_mutex_;
+  wl_display* virtual_display_ = nullptr;
+  wl_registry* virtual_registry_ = nullptr;
+  wl_seat* virtual_seat_ = nullptr;
+  zwp_virtual_keyboard_manager_v1* virtual_keyboard_manager_ = nullptr;
+  zwp_virtual_keyboard_v1* virtual_keyboard_ = nullptr;
+  int virtual_keymap_fd_ = -1;
+  // Hyprland does not update xkb modifier state from virtual key events;
+  // modifier masks are mirrored through the modifiers request instead.
+  uint32_t virtual_shift_mask_ = 0;
+  uint32_t virtual_ctrl_mask_ = 0;
+  uint32_t virtual_alt_mask_ = 0;
+  uint32_t virtual_logo_mask_ = 0;
+  uint32_t virtual_pressed_mods_ = 0;
   DBusConnection* dbus_connection_ = nullptr;
   std::string wayland_session_handle_;
 };

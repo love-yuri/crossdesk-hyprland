@@ -33,6 +33,11 @@ int PlatformMouseController::Init(std::vector<DisplayInfo> display_info_list) {
       LOG_INFO("Mouse controller initialized with Wayland portal backend");
       return 0;
     }
+    // Hyprland has no RemoteDesktop portal implementation but does expose
+    // the native virtual pointer protocol.
+    if (InitWaylandVirtualPointer()) {
+      return 0;
+    }
     LOG_WARN(
         "Wayland mouse control init failed, falling back to X11/XTest backend");
   }
@@ -63,7 +68,7 @@ void PlatformMouseController::UpdateDisplayInfoList(
   }
 
   display_info_list_ = display_info_list;
-  if (use_wayland_portal_) {
+  if (UseWaylandBackend()) {
     OnWaylandDisplayInfoListUpdated();
   } else if (touch_fd_ >= 0) {
     UpdateX11TouchBounds();
@@ -86,6 +91,7 @@ int PlatformMouseController::Destroy() {
   }
   touch_slots_ = 0;
   CleanupWaylandPortal();
+  CleanupWaylandVirtualPointer();
 
   if (display_) {
     XCloseDisplay(display_);
@@ -102,7 +108,7 @@ unsigned PlatformMouseController::ReleasePressedButtons(unsigned mask) {
     const unsigned bit = 1u << i;
     if (!(pressed & bit)) continue;
     bool released = false;
-    if (use_wayland_portal_) {
+    if (UseWaylandBackend()) {
       Mouse up{};
       up.flag = static_cast<MouseFlag>(2 + i * 2);
       released = SendWaylandMouseCommand(up, 0) == 0;
@@ -130,7 +136,7 @@ int PlatformMouseController::SendMouseCommand(RemoteAction remote_action,
     if (!std::isfinite(mouse.dx) || !std::isfinite(mouse.dy)) return -1;
     mouse.dx = std::clamp(mouse.dx, -kMaxRelativeMouseDelta, kMaxRelativeMouseDelta);
     mouse.dy = std::clamp(mouse.dy, -kMaxRelativeMouseDelta, kMaxRelativeMouseDelta);
-    if (use_wayland_portal_) return SendWaylandMouseCommand(mouse, display_index);
+    if (UseWaylandBackend()) return SendWaylandMouseCommand(mouse, display_index);
     if (!display_ || !XTestFakeRelativeMotionEvent(
             display_, std::lround(mouse.dx), std::lround(mouse.dy), CurrentTime))
       return -1;
@@ -141,7 +147,7 @@ int PlatformMouseController::SendMouseCommand(RemoteAction remote_action,
     // Button packets carry their own position. Hover motion may be lost or
     // arrive on the other stream after the button.
     int result;
-    if (use_wayland_portal_) {
+    if (UseWaylandBackend()) {
       Mouse motion = mouse;
       motion.flag = MouseFlag::move;
       result = SendWaylandMouseCommand(motion, display_index, button);
@@ -152,7 +158,7 @@ int PlatformMouseController::SendMouseCommand(RemoteAction remote_action,
     // Always release an existing press, even if its display disappeared.
   }
 
-  if (use_wayland_portal_) {
+  if (UseWaylandBackend()) {
     const int result = SendWaylandMouseCommand(mouse, display_index);
     if (result != 0) return result;
   } else {

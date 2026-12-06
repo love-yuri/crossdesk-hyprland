@@ -8,12 +8,14 @@
 #include <X11/keysym.h>
 
 #include <array>
+#include <chrono>
 #include <exception>
 
 #include <errno.h>
 #include <poll.h>
 
 #include "keyboard_converter.h"
+#include "keyboard_text_selection.h"
 #include "linux_evdev_keycode.h"
 #include "platform.h"
 #include "rd_log.h"
@@ -87,6 +89,7 @@ PlatformKeyboardCapturer::PlatformKeyboardCapturer()
 PlatformKeyboardCapturer::~PlatformKeyboardCapturer() {
   Unhook();
   CleanupWaylandPortal();
+  CleanupWaylandVirtualKeyboard();
 
   if (display_) {
     std::lock_guard<std::mutex> lock(x11_injection_mutex_);
@@ -395,11 +398,13 @@ int PlatformKeyboardCapturer::Unhook() {
 int PlatformKeyboardCapturer::SendKeyboardCommand(int key_code, bool is_down,
                                           uint32_t scan_code, bool extended) {
   if (IsWaylandSession()) {
-    if (!use_wayland_portal_ && !wayland_init_attempted_) {
+    if (!UseWaylandBackend() && !wayland_init_attempted_) {
       wayland_init_attempted_ = true;
       if (InitWaylandPortal()) {
         use_wayland_portal_ = true;
         LOG_INFO("Keyboard controller initialized with Wayland portal backend");
+      } else if (InitWaylandVirtualKeyboard()) {
+        // Logged inside the initializer.
       } else {
         LOG_WARN(
             "Wayland keyboard control init failed, falling back to X11/XTest "
@@ -407,7 +412,7 @@ int PlatformKeyboardCapturer::SendKeyboardCommand(int key_code, bool is_down,
       }
     }
 
-    if (use_wayland_portal_) {
+    if (UseWaylandBackend()) {
       return SendWaylandKeyboardCommand(key_code, is_down, scan_code, extended);
     }
   }
@@ -444,6 +449,53 @@ int PlatformKeyboardCapturer::SendKeyboardCommand(int key_code, bool is_down,
   // Complete the request before reporting success to the keyboard-state
   // reconciler. This also makes X11 protocol errors observable immediately.
   XSync(display_, False);
+  return 0;
+}
+
+int PlatformKeyboardCapturer::InjectControlV() {
+  // Windows scan codes keep the X11 path working: VK_CONTROL is missing from
+  // vkCodeToX11KeySym and falls back to the scan-code mapping (LeftCtrl=0x1D,
+  // V=0x2F -> evdev + 8).
+  struct Step {
+    int vk;
+    uint32_t scan;
+    bool down;
+  };
+  constexpr Step kSteps[] = {
+      {0x11, 0x1D, true}, {0x56, 0x2F, true},
+      {0x56, 0x2F, false}, {0x11, 0x1D, false},
+  };
+  int first_error = 0;
+  for (const auto& step : kSteps) {
+    const int ret = SendKeyboardCommand(step.vk, step.down, step.scan, false);
+    if (ret != 0 && first_error == 0) {
+      first_error = ret;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(15));
+  }
+  return first_error;
+}
+
+int PlatformKeyboardCapturer::SendTextCommand(const std::string& text) {
+  if (text.empty() || text.size() > kMaxTextInputBytes ||
+      text.find('\0') != std::string::npos) {
+    return -1;
+  }
+  if (!KeyboardTextSelection::Instance().SetText(text)) {
+    LOG_WARN("Failed to publish committed text on the X11 clipboard");
+    return -1;
+  }
+  // Hyprland imports the X11 selection asynchronously (XFixes owner-change
+  // event followed by a TARGETS round trip); give it time before the paste
+  // fetches the content.
+  std::this_thread::sleep_for(std::chrono::milliseconds(200));
+  const int ret = InjectControlV();
+  if (ret != 0) {
+    LOG_WARN("Failed to send Ctrl+V after publishing committed text, ret={}",
+             ret);
+    return ret;
+  }
+  LOG_INFO("Injected committed text input ({} bytes)", text.size());
   return 0;
 }
 }  // namespace crossdesk

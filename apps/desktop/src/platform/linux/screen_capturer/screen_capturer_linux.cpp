@@ -114,29 +114,33 @@ int ScreenCapturerLinux::Init(const int fps, cb_desktop_data cb) {
 
   const bool wayland_session = IsWaylandSession();
   if (wayland_session) {
+    // XWayland can only image X11 clients, so a portal session must win over
+    // X11 whenever the compositor offers one (Hyprland, GNOME, KDE, sway...).
     if (kDrmBuildEnabled) {
-      LOG_INFO("Wayland session detected, prefer DRM -> X11 -> Wayland");
+      LOG_INFO("Wayland session detected, prefer DRM -> Wayland -> X11");
       if (InitDrm() == 0) {
         return 0;
       }
     } else {
-      LOG_INFO("Wayland session detected, DRM disabled, prefer X11 -> Wayland");
+      LOG_INFO("Wayland session detected, DRM disabled, prefer Wayland -> X11");
+    }
+
+    if (kWaylandBuildEnabled) {
+      if (InitWayland() == 0) {
+        return 0;
+      }
+      LOG_WARN("Wayland portal init failed in Wayland session, trying X11");
+    } else {
+      LOG_WARN("Wayland backend is disabled at build time, trying X11");
     }
 
     if (InitX11() == 0) {
       return 0;
     }
 
-    if (kDrmBuildEnabled) {
-      LOG_WARN(
-          "DRM and X11 init failed in Wayland session, trying Wayland portal");
-    } else {
-      LOG_WARN("X11 init failed in Wayland session, trying Wayland portal");
-    }
-    if (kWaylandBuildEnabled) {
-      return InitWayland();
-    }
-    LOG_ERROR("Wayland session detected but Wayland backend is disabled");
+    LOG_ERROR(
+        "Wayland session detected but Wayland portal and X11 backends are "
+        "unavailable");
     return -1;
   }
 

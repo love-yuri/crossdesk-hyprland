@@ -400,6 +400,16 @@ bool ScreenCapturerWayland::ConnectSessionBus() {
 }
 
 bool ScreenCapturerWayland::CreatePortalSession() {
+  session_has_remote_desktop_ = true;
+  return CreatePortalSessionOn(kPortalRemoteDesktopInterface);
+}
+
+bool ScreenCapturerWayland::CreateScreenCastPortalSession() {
+  session_has_remote_desktop_ = false;
+  return CreatePortalSessionOn(kPortalScreenCastInterface);
+}
+
+bool ScreenCapturerWayland::CreatePortalSessionOn(const char* interface_name) {
   if (!dbus_connection_) {
     return false;
   }
@@ -407,7 +417,7 @@ bool ScreenCapturerWayland::CreatePortalSession() {
   const std::string session_handle_token = MakeToken("crossdesk_session");
   std::string request_path;
   const bool ok = SendPortalRequestAndHandleResponse(
-      dbus_connection_, kPortalRemoteDesktopInterface, "CreateSession",
+      dbus_connection_, interface_name, "CreateSession",
       "CreateSession",
       [&](DBusMessage* message) {
         DBusMessageIter iter;
@@ -613,6 +623,11 @@ bool ScreenCapturerWayland::SelectPortalDevices() {
   if (!dbus_connection_ || session_handle_.empty()) {
     return false;
   }
+  if (!session_has_remote_desktop_) {
+    // No RemoteDesktop implementation on this compositor (Hyprland):
+    // capture-only session, input goes through native virtual input.
+    return true;
+  }
 
   const char* session_handle = session_handle_.c_str();
   return SendPortalRequestAndHandleResponse(
@@ -650,9 +665,12 @@ bool ScreenCapturerWayland::StartPortalSession() {
 
   const char* session_handle = session_handle_.c_str();
   const char* parent_window = "";
+  const char* start_interface = session_has_remote_desktop_
+                                    ? kPortalRemoteDesktopInterface
+                                    : kPortalScreenCastInterface;
   pointer_granted_ = false;
   const bool ok = SendPortalRequestAndHandleResponse(
-      dbus_connection_, kPortalRemoteDesktopInterface, "Start", "Start",
+      dbus_connection_, start_interface, "Start", "Start",
       [&](DBusMessage* message) {
         DBusMessageIter iter;
         DBusMessageIter options;
@@ -801,8 +819,15 @@ bool ScreenCapturerWayland::StartPortalSession() {
     return false;
   }
   if (!pointer_granted_) {
-    LOG_ERROR("Start response did not grant pointer control");
-    return false;
+    if (session_has_remote_desktop_) {
+      LOG_ERROR("Start response did not grant pointer control");
+      return false;
+    }
+    // Expected on ScreenCast-only sessions: remote input is injected through
+    // the compositor's virtual pointer/keyboard protocols instead.
+    LOG_INFO(
+        "ScreenCast-only session started; portal pointer control is "
+        "unavailable on this compositor");
   }
 
   shared_session_registered_ =
@@ -912,6 +937,7 @@ void ScreenCapturerWayland::ClosePortalSession() {
       logical_width_ > 0 ? logical_width_ : kFallbackWidth,
       logical_height_ > 0 ? logical_height_ : kFallbackHeight);
   pointer_granted_ = false;
+  session_has_remote_desktop_ = true;
 }
 
 }  // namespace crossdesk

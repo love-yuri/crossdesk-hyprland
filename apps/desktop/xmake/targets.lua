@@ -514,10 +514,15 @@ function setup_targets()
             add_files("apps/desktop/src/platform/linux/input/mouse/*.cpp",
                 "apps/desktop/src/platform/linux/input/keyboard/*.cpp",
                 "apps/desktop/src/platform/linux/input/device_controller_factory.cpp")
+            -- Generated client bindings for the compositor virtual input
+            -- protocols used when the RemoteDesktop portal is unavailable.
+            add_files("apps/desktop/src/platform/linux/input/wayland_protocols/*.c")
             add_syslinks("Xi", {public = true})
+            add_syslinks("wayland-client", "xkbcommon", {public = true})
             add_includedirs("apps/desktop/src/platform/linux/input/mouse",
                 "apps/desktop/src/platform/linux/input/keyboard",
                 "apps/desktop/src/platform/linux/input",
+                "apps/desktop/src/platform/linux/input/wayland_protocols",
                 "apps/desktop/src/platform/linux/common")
         end
 
@@ -897,6 +902,12 @@ function setup_targets()
                 path.join(os.projectdir(), "apps/desktop/resources/macos/microphone_usage.plist"), {force = true})
         elseif is_os("linux") then
             add_files("apps/desktop/src/platform/linux/headless/headless_session.cpp")
+            -- xmake lists the pcre2 package before glib, but static glib's
+            -- gregex needs pcre2 symbols; repeat it after the package libs.
+            add_syslinks("pcre2-8")
+            -- The Slint runtime is staged next to the binary; search $ORIGIN
+            -- so a raw ./crossdesk runs without LD_LIBRARY_PATH.
+            add_ldflags("-Wl,-rpath,$ORIGIN", {force = true})
         end
         add_rules("crossdesk.slint_runtime")
         if is_os("macosx") then

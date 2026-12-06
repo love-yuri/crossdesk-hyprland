@@ -7,7 +7,7 @@ local desktop_platform = is_plat("windows", "macosx", "linux") or
     (not is_plat("iphoneos", "android", "harmony") and is_host("windows", "macosx", "linux"))
 
 add_rules("mode.release", "mode.debug")
-set_languages("c++17")
+set_languages("c++20")
 set_encodings("utf-8")
 if is_plat("windows") then
     -- Shared wire targets and third-party packages must use the same CRT as

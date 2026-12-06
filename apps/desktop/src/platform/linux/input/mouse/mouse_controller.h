@@ -9,6 +9,7 @@
 
 #include <cstdint>
 #include <functional>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -20,6 +21,11 @@
 struct DBusConnection;
 struct DBusMessageIter;
 struct _XDisplay;
+struct wl_display;
+struct wl_registry;
+struct wl_seat;
+struct zwlr_virtual_pointer_manager_v1;
+struct zwlr_virtual_pointer_v1;
 
 namespace crossdesk {
 
@@ -33,7 +39,9 @@ class PlatformMouseController final : public MouseController {
   virtual int Destroy();
   virtual int SendMouseCommand(RemoteAction remote_action, int display_index);
   bool SupportsNativeTouch() const override;
-  bool UsesWaylandPointer() const override { return use_wayland_portal_; }
+  bool UsesWaylandPointer() const override {
+    return use_wayland_portal_ || use_wayland_virtual_;
+  }
   bool InjectTouch(const std::vector<TouchContact>& frame, const DisplayInfo& display) override;
   unsigned ReleasePressedButtons(unsigned mask = 7) override;
   void UpdateDisplayInfoList(const std::vector<DisplayInfo>& display_info_list);
@@ -52,6 +60,17 @@ class PlatformMouseController final : public MouseController {
   bool wayland_touch_granted_ = false;
   bool InitWaylandPortal();
   void CleanupWaylandPortal();
+  // Hyprland and other compositors without a RemoteDesktop portal
+  // implementation still advertise the wlr virtual pointer protocol.
+  bool InitWaylandVirtualPointer();
+  void CleanupWaylandVirtualPointer();
+  bool SendVirtualPointerMotion(double dx, double dy);
+  bool SendVirtualPointerAbsolute(double frac_x, double frac_y);
+  bool SendVirtualPointerButton(int button, uint32_t state);
+  bool SendVirtualPointerAxisDiscrete(uint32_t axis, int32_t steps);
+  bool UseWaylandBackend() const {
+    return use_wayland_portal_ || use_wayland_virtual_;
+  }
   int SendWaylandMouseCommand(const Mouse& mouse, int display_index,
                               bool require_absolute = false);
   void OnWaylandDisplayInfoListUpdated();
@@ -70,7 +89,15 @@ class PlatformMouseController final : public MouseController {
   int screen_width_ = 0;
   int screen_height_ = 0;
   bool use_wayland_portal_ = false;
+  bool use_wayland_virtual_ = false;
   unsigned pressed_buttons_ = 0;
+
+  std::mutex virtual_pointer_mutex_;
+  wl_display* virtual_display_ = nullptr;
+  wl_registry* virtual_registry_ = nullptr;
+  wl_seat* virtual_seat_ = nullptr;
+  zwlr_virtual_pointer_manager_v1* virtual_pointer_manager_ = nullptr;
+  zwlr_virtual_pointer_v1* virtual_pointer_ = nullptr;
 
   DBusConnection* dbus_connection_ = nullptr;
   std::string wayland_session_handle_;

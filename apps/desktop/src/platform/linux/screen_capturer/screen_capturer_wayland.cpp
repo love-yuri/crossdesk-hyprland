@@ -182,8 +182,21 @@ void ScreenCapturerWayland::Run() {
            SetupPipeWireStream(config.relaxed_connect, config.mode);
   };
   auto setup_pipeline = [this, &setup_pipewire]() -> bool {
-    return ConnectSessionBus() && CreatePortalSession() &&
-           SelectPortalDevices() && SelectPortalSource() &&
+    if (!ConnectSessionBus()) {
+      return false;
+    }
+    if (!CreatePortalSession()) {
+      // Compositors without a RemoteDesktop portal implementation
+      // (Hyprland) still offer ScreenCast; create a capture-only session
+      // there and inject input through native virtual input protocols.
+      LOG_WARN(
+          "RemoteDesktop portal session unavailable; falling back to a "
+          "ScreenCast-only session");
+      if (!CreateScreenCastPortalSession()) {
+        return false;
+      }
+    }
+    return SelectPortalDevices() && SelectPortalSource() &&
            StartPortalSession() && setup_pipewire();
   };
 

@@ -71,7 +71,11 @@ std::string ExpectedFilename(const std::string& platform, const std::string& ver
 
 std::string PublicKey() { return CROSSDESK_UPDATE_PUBLIC_KEY; }
 std::string BuildVersion() { return CROSSDESK_VERSION; }
-std::string PathUtf8(const fs::path& path) { return path.u8string(); }
+std::string PathUtf8(const fs::path& path) {
+  // C++20 u8string() returns std::u8string; iterators convert back to UTF-8 bytes.
+  const auto value = path.u8string();
+  return {value.begin(), value.end()};
+}
 
 Artifact VerifyEnvelope(const std::string& envelope, const std::string& public_key,
                         const std::string& platform, const std::string& current_version) {

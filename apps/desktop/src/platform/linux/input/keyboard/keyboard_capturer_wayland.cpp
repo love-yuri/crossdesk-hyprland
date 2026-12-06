@@ -583,7 +583,8 @@ int PlatformKeyboardCapturer::SendWaylandKeyboardCommand(int key_code, bool is_d
                                                  uint32_t scan_code,
                                                  bool extended) {
 #if defined(CROSSDESK_HAS_WAYLAND_CAPTURER) && CROSSDESK_HAS_WAYLAND_CAPTURER
-  if (!dbus_connection_ || wayland_session_handle_.empty()) {
+  if (!use_wayland_virtual_ &&
+      (!dbus_connection_ || wayland_session_handle_.empty())) {
     return -1;
   }
 
@@ -664,6 +665,9 @@ bool PlatformKeyboardCapturer::NotifyWaylandKeyboardKeysym(int keysym, uint32_t 
 bool PlatformKeyboardCapturer::NotifyWaylandKeyboardKeycode(int keycode,
                                                     uint32_t state) {
 #if defined(CROSSDESK_HAS_WAYLAND_CAPTURER) && CROSSDESK_HAS_WAYLAND_CAPTURER
+  if (use_wayland_virtual_) {
+    return SendVirtualKeyboardKey(keycode, state);
+  }
   return SendWaylandPortalVoidCall(
       "NotifyKeyboardKeycode", [&](DBusMessageIter* iter) {
         const char* session_handle = wayland_session_handle_.c_str();

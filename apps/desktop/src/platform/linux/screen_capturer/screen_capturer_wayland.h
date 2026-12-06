@@ -56,6 +56,8 @@ class ScreenCapturerWayland : public ScreenCapturer {
   bool CheckPortalAvailability() const;
   bool ConnectSessionBus();
   bool CreatePortalSession();
+  bool CreatePortalSessionOn(const char* interface_name);
+  bool CreateScreenCastPortalSession();
   bool SelectPortalDevices();
   bool SelectPortalSource();
   bool GetAvailableCursorModes(uint32_t* modes) const;
@@ -91,6 +93,10 @@ class ScreenCapturerWayland : public ScreenCapturer {
 
   DBusConnection* dbus_connection_ = nullptr;
   std::string session_handle_;
+  // False when the compositor has no RemoteDesktop portal implementation
+  // (Hyprland): capture runs ScreenCast-only and input uses native virtual
+  // input protocols instead of the portal.
+  bool session_has_remote_desktop_ = true;
   std::string display_name_ = "WAYLAND0";
   uint32_t pipewire_node_id_ = 0;
   int pipewire_fd_ = -1;

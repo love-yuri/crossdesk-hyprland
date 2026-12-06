@@ -915,7 +915,8 @@ void PlatformMouseController::CleanupWaylandPortal() {
 int PlatformMouseController::SendWaylandMouseCommand(const Mouse& mouse, int display_index,
                                                     bool require_absolute) {
 #if defined(CROSSDESK_HAS_WAYLAND_CAPTURER) && CROSSDESK_HAS_WAYLAND_CAPTURER
-  if (!dbus_connection_ || wayland_session_handle_.empty()) {
+  if (!use_wayland_virtual_ &&
+      (!dbus_connection_ || wayland_session_handle_.empty())) {
     return -1;
   }
 
@@ -933,7 +934,7 @@ int PlatformMouseController::SendWaylandMouseCommand(const Mouse& mouse, int dis
                   display_index);
         return -2;
       }
-      if (wayland_absolute_stream_id_ == 0) {
+      if (!use_wayland_virtual_ && wayland_absolute_stream_id_ == 0) {
         if (!wayland_absolute_disabled_logged_) {
           wayland_absolute_disabled_logged_ = true;
           LOG_ERROR(
@@ -942,7 +943,8 @@ int PlatformMouseController::SendWaylandMouseCommand(const Mouse& mouse, int dis
         }
         return -3;
       }
-      if (wayland_absolute_mode_ == WaylandAbsoluteMode::kDisabled) {
+      if (!use_wayland_virtual_ &&
+          wayland_absolute_mode_ == WaylandAbsoluteMode::kDisabled) {
         if (!wayland_absolute_disabled_logged_) {
           wayland_absolute_disabled_logged_ = true;
           LOG_ERROR(
@@ -981,6 +983,7 @@ int PlatformMouseController::SendWaylandMouseCommand(const Mouse& mouse, int dis
       const double max_y = std::nextafter(static_cast<double>(height), 0.0);
       const double send_x = std::clamp(abs_x, 0.0, std::max(max_x, 0.0));
       const double send_y = std::clamp(abs_y, 0.0, std::max(max_y, 0.0));
+
       const bool can_use_relative = last_display_index_ == display_index &&
                                     last_norm_x_ >= 0.0 && last_norm_y_ >= 0.0;
       const double rel_dx =
@@ -1008,6 +1011,46 @@ int PlatformMouseController::SendWaylandMouseCommand(const Mouse& mouse, int dis
         }
         return false;
       };
+
+      if (use_wayland_virtual_) {
+        // The native protocol normalizes across the whole monitor layout, so
+        // convert display-local pixels into a layout-wide fraction.
+        double min_left = 0.0;
+        double min_top = 0.0;
+        double max_right = 0.0;
+        double max_bottom = 0.0;
+        bool have_bounds = false;
+        for (const auto& info : display_info_list_) {
+          if (info.width <= 0 || info.height <= 0) continue;
+          const double right = static_cast<double>(info.left + info.width);
+          const double bottom = static_cast<double>(info.top + info.height);
+          if (!have_bounds) {
+            min_left = info.left;
+            min_top = info.top;
+            max_right = right;
+            max_bottom = bottom;
+            have_bounds = true;
+            continue;
+          }
+          min_left = std::min(min_left, static_cast<double>(info.left));
+          min_top = std::min(min_top, static_cast<double>(info.top));
+          max_right = std::max(max_right, right);
+          max_bottom = std::max(max_bottom, bottom);
+        }
+        const double layout_w = max_right - min_left;
+        const double layout_h = max_bottom - min_top;
+        if (!have_bounds || layout_w <= 0.0 || layout_h <= 0.0) return -2;
+        const double frac_x =
+            (static_cast<double>(display_info.left) + send_x - min_left) /
+            layout_w;
+        const double frac_y =
+            (static_cast<double>(display_info.top) + send_y - min_top) /
+            layout_h;
+        if (NotifyWaylandPointerMotionAbsolute(stream, frac_x, frac_y)) {
+          return accept_motion();
+        }
+        return -3;
+      }
 
       if (wayland_absolute_mode_ == WaylandAbsoluteMode::kDisabled) {
         if (try_relative_fallback()) {
@@ -1110,6 +1153,9 @@ int PlatformMouseController::SendWaylandMouseCommand(const Mouse& mouse, int dis
 
 bool PlatformMouseController::NotifyWaylandPointerMotion(double dx, double dy) {
 #if defined(CROSSDESK_HAS_WAYLAND_CAPTURER) && CROSSDESK_HAS_WAYLAND_CAPTURER
+  if (use_wayland_virtual_) {
+    return SendVirtualPointerMotion(dx, dy);
+  }
   return SendWaylandPortalVoidCall(
       "NotifyPointerMotion", [&](DBusMessageIter* iter) {
         const char* session_handle = wayland_session_handle_.c_str();
@@ -1164,6 +1210,10 @@ bool PlatformMouseController::InjectWaylandTouch(const std::vector<TouchContact>
 bool PlatformMouseController::NotifyWaylandPointerMotionAbsolute(uint32_t stream,
                                                          double x, double y) {
 #if defined(CROSSDESK_HAS_WAYLAND_CAPTURER) && CROSSDESK_HAS_WAYLAND_CAPTURER
+  if (use_wayland_virtual_) {
+    // x/y already carry a layout-wide fraction from the caller.
+    return SendVirtualPointerAbsolute(x, y);
+  }
   return SendWaylandPortalVoidCall(
       "NotifyPointerMotionAbsolute", [&](DBusMessageIter* iter) {
         const char* session_handle = wayland_session_handle_.c_str();
@@ -1185,6 +1235,9 @@ bool PlatformMouseController::NotifyWaylandPointerMotionAbsolute(uint32_t stream
 
 bool PlatformMouseController::NotifyWaylandPointerButton(int button, uint32_t state) {
 #if defined(CROSSDESK_HAS_WAYLAND_CAPTURER) && CROSSDESK_HAS_WAYLAND_CAPTURER
+  if (use_wayland_virtual_) {
+    return SendVirtualPointerButton(button, state);
+  }
   return SendWaylandPortalVoidCall(
       "NotifyPointerButton", [&](DBusMessageIter* iter) {
         const char* session_handle = wayland_session_handle_.c_str();
@@ -1206,6 +1259,9 @@ bool PlatformMouseController::NotifyWaylandPointerButton(int button, uint32_t st
 bool PlatformMouseController::NotifyWaylandPointerAxisDiscrete(uint32_t axis,
                                                        int32_t steps) {
 #if defined(CROSSDESK_HAS_WAYLAND_CAPTURER) && CROSSDESK_HAS_WAYLAND_CAPTURER
+  if (use_wayland_virtual_) {
+    return SendVirtualPointerAxisDiscrete(axis, steps);
+  }
   return SendWaylandPortalVoidCall(
       "NotifyPointerAxisDiscrete", [&](DBusMessageIter* iter) {
         const char* session_handle = wayland_session_handle_.c_str();
